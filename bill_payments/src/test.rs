@@ -1,4 +1,4 @@
-    use testutils::{set_ledger_time, setup_test_env};
+﻿    use testutils::{set_ledger_time, setup_test_env};
 #[cfg(test)]
 mod testsuit {
         proptest! {
@@ -3883,5 +3883,51 @@ mod testsuit {
         let archived = client.get_archived_bill(&bill_id).unwrap();
         assert_eq!(archived.tags.len(), 1);
         assert_eq!(archived.tags.get(0).unwrap(), String::from_str(&env, "archived"));
+    }
+}
+
+    /// CAP-09: Cancelling a bill also frees its slot.
+    #[test]
+    fn test_cap_cancel_frees_slot() {
+        let env = make_env();
+        env.mock_all_auths();
+        let cid = env.register_contract(None, BillPayments);
+        let client = BillPaymentsClient::new(&env, &cid);
+        let owner = Address::generate(&env);
+
+        // Fill to cap
+        let last_id = setup_bills_for_cap(&env, &client, &owner, MAX_BILLS_PER_OWNER);
+
+        // Creating another bill is blocked
+        let blocked = client.try_create_bill(
+            &owner,
+            &String::from_str(&env, "Blocked"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert_eq!(blocked, Err(Ok(BillPaymentsError::OwnerBillCapExceeded)));
+
+        // Cancel the last bill
+        client.cancel_bill(&owner, &last_id);
+        assert_eq!(client.get_owner_bill_count(&owner), MAX_BILLS_PER_OWNER - 1);
+
+        // Now a new bill must succeed
+        let result = client.try_create_bill(
+            &owner,
+            &String::from_str(&env, "After Cancel"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert!(result.is_ok(), "New bill must succeed after cancel freed a slot");
     }
 }

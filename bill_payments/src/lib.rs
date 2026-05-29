@@ -1,4 +1,4 @@
-#![no_std]
+﻿#![no_std]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use remitwise_common::{
@@ -29,6 +29,7 @@ const MAX_EXTERNAL_REF_LEN: u32 = 64;
 /// Validates that a currency string contains only ASCII alphabetic characters.
 /// Returns true if the string is valid (all ASCII letters A-Z or a-z).
 fn is_valid_currency_chars(s: &[u8]) -> bool {
+    
     !s.is_empty() && s.iter().all(|&b| b.is_ascii_alphabetic())
 }
 
@@ -4610,7 +4611,7 @@ mod test {
         let currency = String::from_str(&env, "XLM");
 
         let bill_id =
-            client.create_bill(&owner, &name, &100, &2000000, &false, &0, &None, &currency);
+            client.create_bill(&owner, &name, &100, &2000000, &false, &0, &None, &currency, &None);
 
         // Non-owner attempts to set external_ref
         let result = client.try_set_external_ref(
@@ -4641,7 +4642,7 @@ mod test {
 
         // Owner creates bill with external_ref
         let bill_id = client.create_bill(
-            &owner, &name, &100, &2000000, &false, &0, &ext_ref, &currency,
+            &owner, &name, &100, &2000000, &false, &0, &ext_ref, &currency, &None
         );
 
         // Verify external_ref is set
@@ -4672,7 +4673,7 @@ mod test {
 
         // Owner creates bill with external_ref
         let bill_id = client.create_bill(
-            &owner, &name, &100, &2000000, &false, &0, &ext_ref, &currency,
+            &owner, &name, &100, &2000000, &false, &0, &ext_ref, &currency, &None
         );
 
         // Verify external_ref is set
@@ -4710,7 +4711,7 @@ mod test {
             &false,
             &0,
             &Some(ext_ref_str.clone()),
-            &currency,
+            &currency, &None
         );
 
         // Verify index entry exists
@@ -4750,7 +4751,7 @@ mod test {
             &false,
             &0,
             &Some(ext_ref.clone()),
-            &currency,
+            &currency, &None
         );
 
         // Verify ref is set
@@ -4793,12 +4794,12 @@ mod test {
             &false,
             &0,
             &Some(ext_ref.clone()),
-            &currency,
+            &currency, &None
         );
 
         // Create second bill without ref
         let bill_id_2 =
-            client.create_bill(&owner, &name, &200, &3000000, &false, &0, &None, &currency);
+            client.create_bill(&owner, &name, &200, &3000000, &false, &0, &None, &currency, &None);
 
         // Verify ref is on bill 1
         let bill1 = client.get_bill(&bill_id_1).unwrap();
@@ -4844,7 +4845,7 @@ mod test {
             &false,
             &0,
             &Some(ext_ref.clone()),
-            &currency,
+            &currency, &None
         );
 
         // Clear the ref
@@ -4860,7 +4861,7 @@ mod test {
             &false,
             &0,
             &Some(ext_ref.clone()),
-            &currency,
+            &currency, &None
         );
         assert!(
             result.is_ok(),
@@ -4891,7 +4892,7 @@ mod test {
             &false,
             &0,
             &Some(ref_old.clone()),
-            &currency,
+            &currency, &None
         );
 
         // Verify old ref is set
@@ -4914,7 +4915,7 @@ mod test {
             &false,
             &0,
             &Some(ref_old.clone()),
-            &currency,
+            &currency, &None
         );
 
         // Verify old ref was successfully reused
@@ -4944,7 +4945,7 @@ mod test {
             &false,
             &0,
             &Some(ext_ref.clone()),
-            &currency,
+            &currency, &None
         );
 
         // Clear the ref
@@ -4975,7 +4976,7 @@ mod test {
 
         // Owner creates bill with external_ref
         let bill_id = client.create_bill(
-            &owner, &name, &100, &2000000, &false, &0, &ext_ref, &currency,
+            &owner, &name, &100, &2000000, &false, &0, &ext_ref, &currency, &None
         );
 
         // Test: Unauthorized SET operation
@@ -4993,5 +4994,271 @@ mod test {
         // Verify ref is unchanged
         let bill = client.get_bill(&bill_id).unwrap();
         assert_eq!(bill.external_ref, ext_ref);
+    }
+
+
+    // -----------------------------------------------------------------------
+    // Issue #625: OwnerBillCapExceeded enforcement
+    // -----------------------------------------------------------------------
+
+    const CAP_TEST_LIMIT: u32 = 10;
+
+    fn setup_bills_for_cap(
+        env: &Env,
+        client: &BillPaymentsClient,
+        owner: &Address,
+        count: u32,
+    ) -> u32 {
+        let mut last_id = 0u32;
+        for i in 0..count {
+            last_id = client.create_bill(
+                owner,
+                &String::from_str(env, "Cap Test"),
+                &100,
+                &(env.ledger().timestamp() + 86400 * (i as u64 + 1)),
+                &false,
+                &0,
+                &Option::<String>::None,
+                &String::from_str(env, "XLM"),
+                &Option::<u32>::None,
+            );
+        }
+        last_id
+    }
+
+    #[test]
+    fn test_cap_create_at_boundary_ok() {
+        let env = make_env();
+        env.mock_all_auths();
+        let cid = env.register_contract(None, BillPayments);
+        let client = BillPaymentsClient::new(&env, &cid);
+        let owner = Address::generate(&env);
+        setup_bills_for_cap(&env, &client, &owner, CAP_TEST_LIMIT - 1);
+        let result = client.try_create_bill(
+            &owner,
+            &String::from_str(&env, "Cap Boundary"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert!(result.is_ok(), "Bill #1000 must succeed at cap boundary");
+        assert_eq!(client.get_owner_bill_count(&owner), CAP_TEST_LIMIT);
+    }
+
+    #[test]
+    fn test_cap_create_over_boundary_rejected() {
+        let env = make_env();
+        env.mock_all_auths();
+        let cid = env.register_contract(None, BillPayments);
+        let client = BillPaymentsClient::new(&env, &cid);
+        let owner = Address::generate(&env);
+        setup_bills_for_cap(&env, &client, &owner, CAP_TEST_LIMIT);
+        let result = client.try_create_bill(
+            &owner,
+            &String::from_str(&env, "Over Cap"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert_eq!(result, Err(Ok(BillPaymentsError::OwnerBillCapExceeded)));
+    }
+
+    #[test]
+    fn test_cap_archive_frees_slot() {
+        let env = make_env();
+        env.mock_all_auths();
+        let cid = env.register_contract(None, BillPayments);
+        let client = BillPaymentsClient::new(&env, &cid);
+        let owner = Address::generate(&env);
+        let last_id = setup_bills_for_cap(&env, &client, &owner, CAP_TEST_LIMIT);
+        client.pay_bill(&owner, &last_id);
+        let over = client.try_create_bill(
+            &owner,
+            &String::from_str(&env, "Still Blocked"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert_eq!(over, Err(Ok(BillPaymentsError::OwnerBillCapExceeded)));
+        let archived = client.archive_paid_bills(&owner, &u64::MAX);
+        assert!(archived >= 1);
+        assert!(client.get_owner_bill_count(&owner) < CAP_TEST_LIMIT);
+        let result = client.try_create_bill(
+            &owner,
+            &String::from_str(&env, "Post Archive"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_cap_restore_reconsumes_slot() {
+        let env = make_env();
+        env.mock_all_auths();
+        let cid = env.register_contract(None, BillPayments);
+        let client = BillPaymentsClient::new(&env, &cid);
+        let owner = Address::generate(&env);
+        let ids = setup_bills(&env, &client, &owner, 5);
+        for id in ids.iter() {
+            client.pay_bill(&owner, &id);
+        }
+        let archived = client.archive_paid_bills(&owner, &u64::MAX);
+        assert_eq!(archived, 5);
+        assert_eq!(client.get_owner_bill_count(&owner), 0);
+        let restore_id = ids.get(0).unwrap();
+        client.restore_bill(&owner, &restore_id);
+        assert_eq!(client.get_owner_bill_count(&owner), 1);
+        let restored = client.get_bill(&restore_id).unwrap();
+        assert!(restored.paid);
+        assert_eq!(restored.owner, owner);
+    }
+
+    #[test]
+    fn test_cap_archive_restore_full_cycle() {
+        let env = make_env();
+        env.mock_all_auths();
+        let cid = env.register_contract(None, BillPayments);
+        let client = BillPaymentsClient::new(&env, &cid);
+        let owner = Address::generate(&env);
+        let last_id = setup_bills_for_cap(&env, &client, &owner, CAP_TEST_LIMIT);
+        client.pay_bill(&owner, &last_id);
+        client.archive_paid_bills(&owner, &u64::MAX);
+        assert_eq!(client.get_owner_bill_count(&owner), CAP_TEST_LIMIT - 1);
+        let new_id = client.create_bill(
+            &owner,
+            &String::from_str(&env, "Refill"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert_eq!(client.get_owner_bill_count(&owner), CAP_TEST_LIMIT);
+        client.restore_bill(&owner, &last_id);
+        assert_eq!(client.get_owner_bill_count(&owner), CAP_TEST_LIMIT + 1);
+        let result = client.try_create_bill(
+            &owner,
+            &String::from_str(&env, "Should Fail"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert_eq!(result, Err(Ok(BillPaymentsError::OwnerBillCapExceeded)));
+        let _ = new_id;
+    }
+
+    #[test]
+    fn test_cap_is_per_owner_isolated() {
+        let env = make_env();
+        env.mock_all_auths();
+        let cid = env.register_contract(None, BillPayments);
+        let client = BillPaymentsClient::new(&env, &cid);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        setup_bills_for_cap(&env, &client, &alice, CAP_TEST_LIMIT);
+        let alice_result = client.try_create_bill(
+            &alice,
+            &String::from_str(&env, "Alice Over Cap"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert_eq!(alice_result, Err(Ok(BillPaymentsError::OwnerBillCapExceeded)));
+        let bob_result = client.try_create_bill(
+            &bob,
+            &String::from_str(&env, "Bob Fine"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert!(bob_result.is_ok());
+    }
+
+    #[test]
+    fn test_cap_get_owner_bill_count_accurate() {
+        let env = make_env();
+        env.mock_all_auths();
+        let cid = env.register_contract(None, BillPayments);
+        let client = BillPaymentsClient::new(&env, &cid);
+        let owner = Address::generate(&env);
+        assert_eq!(client.get_owner_bill_count(&owner), 0);
+        setup_bills_for_cap(&env, &client, &owner, 5);
+        assert_eq!(client.get_owner_bill_count(&owner), 5);
+        client.pay_bill(&owner, &1);
+        client.pay_bill(&owner, &2);
+        client.archive_paid_bills(&owner, &u64::MAX);
+        assert_eq!(client.get_owner_bill_count(&owner), 3);
+        client.restore_bill(&owner, &1);
+        assert_eq!(client.get_owner_bill_count(&owner), 4);
+        client.cancel_bill(&owner, &3);
+        assert_eq!(client.get_owner_bill_count(&owner), 3);
+    }
+
+    #[test]
+    fn test_cap_cancel_frees_slot() {
+        let env = make_env();
+        env.mock_all_auths();
+        let cid = env.register_contract(None, BillPayments);
+        let client = BillPaymentsClient::new(&env, &cid);
+        let owner = Address::generate(&env);
+        let last_id = setup_bills_for_cap(&env, &client, &owner, CAP_TEST_LIMIT);
+        let blocked = client.try_create_bill(
+            &owner,
+            &String::from_str(&env, "Blocked"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert_eq!(blocked, Err(Ok(BillPaymentsError::OwnerBillCapExceeded)));
+        client.cancel_bill(&owner, &last_id);
+        assert_eq!(client.get_owner_bill_count(&owner), CAP_TEST_LIMIT - 1);
+        let result = client.try_create_bill(
+            &owner,
+            &String::from_str(&env, "After Cancel"),
+            &100,
+            &(env.ledger().timestamp() + 86400),
+            &false,
+            &0,
+            &Option::<String>::None,
+            &String::from_str(&env, "XLM"),
+            &Option::<u32>::None,
+        );
+        assert!(result.is_ok());
     }
 }
